@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">הצילו</string>
+    <string name="listener_channel_name">הגנת הצילו</string>
+    <string name="detection_channel_name">זיהוי מצוקה</string>
+</resources>

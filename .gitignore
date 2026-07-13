@@ -1,0 +1,45 @@
+# Gradle / Android
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.idea/
+*.iml
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Signing material
+release-signing.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Generated packages and diagnostics
+dist/
+*.apk
+*.aab
+*.apks
+*.idsig
+*.log
+diagnostics/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+google-services.json
+
+# Python model-tool outputs
+__pycache__/
+*.pyc
+.venv/
+venv/
+tools/help-word-model/output/
+tools/help-word-model/data/
+tools/help-word-model/generated/
+
+# OS files
+.DS_Store
+Thumbs.db

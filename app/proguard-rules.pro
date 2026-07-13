@@ -1,0 +1,2 @@
+-keep class org.tensorflow.lite.** { *; }
+-keepclassmembers class * implements kotlinx.serialization.KSerializer { *; }
