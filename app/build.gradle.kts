@@ -9,6 +9,12 @@ val releaseStorePassword = providers.environmentVariable("HATZILU_RELEASE_STORE_
 val releaseKeyAlias = providers.environmentVariable("HATZILU_RELEASE_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("HATZILU_RELEASE_KEY_PASSWORD").orNull
 val releaseSigningAvailable = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { !it.isNullOrBlank() }
+val guardianBaseUrl = providers.environmentVariable("HATZILU_GUARDIAN_BASE_URL").orNull.orEmpty()
+val firebaseApplicationId = providers.environmentVariable("HATZILU_FIREBASE_APPLICATION_ID").orNull.orEmpty()
+val firebaseProjectId = providers.environmentVariable("HATZILU_FIREBASE_PROJECT_ID").orNull.orEmpty()
+val firebaseApiKey = providers.environmentVariable("HATZILU_FIREBASE_API_KEY").orNull.orEmpty()
+val firebaseSenderId = providers.environmentVariable("HATZILU_FIREBASE_SENDER_ID").orNull.orEmpty()
+fun quoted(value: String): String = "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
 android {
     namespace = "com.matzuka.app"
@@ -18,10 +24,15 @@ android {
         applicationId = "com.matzuka.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 305
-        versionName = "3.0.5"
+        versionCode = 307
+        versionName = "3.0.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+        buildConfigField("String", "CLOUD_GUARDIAN_BASE_URL", quoted(guardianBaseUrl))
+        buildConfigField("String", "FIREBASE_APPLICATION_ID", quoted(firebaseApplicationId))
+        buildConfigField("String", "FIREBASE_PROJECT_ID", quoted(firebaseProjectId))
+        buildConfigField("String", "FIREBASE_API_KEY", quoted(firebaseApiKey))
+        buildConfigField("String", "FIREBASE_GCM_SENDER_ID", quoted(firebaseSenderId))
     }
 
     signingConfigs {
@@ -72,6 +83,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
     implementation(libs.litert) {
         // The model is bundled and executed locally. LiteRT's optional AI Delivery
         // dependency otherwise adds Play Core and WorkManager components that are
@@ -93,8 +106,7 @@ val forbiddenProductionTokens = mapOf(
     "Audio focus" to listOf("requestAudioFocus", "AudioFocusRequest", "AUDIOFOCUS_"),
     "Audio playback" to listOf("MediaPlayer", "ToneGenerator", "TextToSpeech", "Ringtone"),
     "Volume mutation" to listOf("setStreamVolume", "adjustStreamVolume"),
-    "Audio archive" to listOf(".wav\"", "WaveWriter", "VoiceAudioArchive"),
-    "Network permission" to listOf("android.permission.INTERNET")
+    "Audio archive" to listOf(".wav\"", "WaveWriter", "VoiceAudioArchive")
 )
 
 tasks.register("verifyProductionPolicy") {
@@ -124,6 +136,38 @@ tasks.register("verifyProductionPolicy") {
         val bootReceiver = file("src/main/java/com/matzuka/app/boot/BootStateReceiver.kt").readText()
         listOf("ListeningForegroundService", "startForegroundService", "AudioRecord").forEach { token ->
             if (bootReceiver.contains(token)) violations += "Boot policy: BootStateReceiver contains $token"
+        }
+        if (manifest.contains(".listening.ListeningForegroundService")) {
+            violations += "Runtime ownership: legacy microphone service must not be declared"
+        }
+        if (!Regex("SosVoiceInteractionService[\\s\\S]*?foregroundServiceType=\"microphone\"").containsMatchIn(manifest)) {
+            violations += "Runtime ownership: VoiceInteractionService must own the microphone foreground type"
+        }
+        val recovery = file("src/main/java/com/matzuka/app/listening/ProtectionRecovery.kt").readText()
+        listOf("startForegroundService", "startService(", "AudioRecord").forEach { token ->
+            if (recovery.contains(token)) violations += "Recovery policy: watchdog contains $token"
+        }
+        val cloudRoot = file("src/main/java/com/matzuka/app/cloud")
+        file("src/main/java").walkTopDown().filter { it.isFile && it.extension == "kt" && !it.startsWith(cloudRoot) }
+            .forEach { source ->
+                listOf("HttpURLConnection", "FirebaseMessaging", "FirebaseApp").forEach { token ->
+                    if (source.readText().contains(token)) {
+                        violations += "Network isolation: ${source.relativeTo(projectDir)} contains $token outside cloud package"
+                    }
+                }
+            }
+        if (!manifest.contains("android.permission.INTERNET")) {
+            violations += "Cloud Guardian: INTERNET permission is missing"
+        }
+        if (!manifest.contains("android:usesCleartextTraffic=\"false\"")) {
+            violations += "Cloud Guardian: cleartext network traffic must be disabled"
+        }
+        cloudRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { source ->
+            listOf("AudioRecord", "ShortArray", "ResolvedContact", "EmergencyContact", "ConsentLocationProvider").forEach { token ->
+                if (source.readText().contains(token)) {
+                    violations += "Cloud privacy: ${source.relativeTo(projectDir)} contains forbidden payload type $token"
+                }
+            }
         }
         check(violations.isEmpty()) { violations.joinToString("\n") }
     }

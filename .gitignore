@@ -1,45 +1,57 @@
-# Gradle / Android
-.gradle/
-.kotlin/
-**/build/
-local.properties
-.idea/
-*.iml
-.externalNativeBuild/
-.cxx/
-captures/
-
-# Signing material
-release-signing.properties
-*.jks
-*.keystore
-*.p12
-*.pem
-
-# Generated packages and diagnostics
-dist/
-*.apk
-*.aab
-*.apks
-*.idsig
-*.log
+# Generated / temporary analysis output
+.external/
+apk_unzip_probe/
+jadx_src/
+patch_build/
+verify_signed_apk/
+verify_v*/
+build/
 diagnostics/
-
-# Local secrets
-.env
-.env.*
-!.env.example
-google-services.json
-
-# Python model-tool outputs
 __pycache__/
 *.pyc
-.venv/
-venv/
-tools/help-word-model/output/
-tools/help-word-model/data/
-tools/help-word-model/generated/
+.gradle/
+release-signing.properties
+*.jks
+*.p12
+cloud-guardian/node_modules/
+cloud-guardian/lib/
+cloud-guardian/.env
+cloud-guardian/.dev.vars
+cloud-guardian/.wrangler/
+cloud-guardian/*service-account*.json
+cloud-guardian/.secrets/
+.kotlin/
 
-# OS files
-.DS_Store
-Thumbs.db
+# Apktool full decode is huge. Track only selected patched files explicitly.
+apktool_out/**
+!apktool_out/AndroidManifest.xml
+!apktool_out/res/
+apktool_out/res/**
+!apktool_out/res/layout/
+!apktool_out/res/layout/matzuka_widget.xml
+!apktool_out/res/xml/
+!apktool_out/res/xml/matzuka_widget_info.xml
+!apktool_out/res/values/
+!apktool_out/res/values/strings.xml
+!apktool_out/smali_classes3/
+apktool_out/smali_classes3/**
+!apktool_out/smali_classes3/com/
+!apktool_out/smali_classes3/com/matzuka/
+!apktool_out/smali_classes3/com/matzuka/app/
+!apktool_out/smali_classes3/com/matzuka/app/BootReceiver.smali
+!apktool_out/smali_classes3/com/matzuka/app/EmergencyGuardService.smali
+!apktool_out/smali_classes3/com/matzuka/app/ServiceRestartReceiver.smali
+!apktool_out/smali_classes3/com/matzuka/app/ServiceRestartReceiver$Companion.smali
+
+# Tool archives / unpacked tools
+tools/apktool_3.0.2.jar
+tools/jadx-1.5.5.zip
+tools/jadx/
+
+# Keep signed release APKs and keystore out of broad ignores.
+dist/apk_add*/
+dist/*-aligned.apk
+dist/*-unsigned*.apk
+dist/*.idsig
+dist/*.keystore
+dist/matzuka-v0.6.4-*.apk

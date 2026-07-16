@@ -29,13 +29,13 @@ class ProtectionRecoveryPolicyTest {
         assertTrue(ListenerWatchdogPolicy.shouldRestart(false, 0L, now, now))
     }
 
-    @Test fun `boot probe can report health but never request the microphone listener`() {
+    @Test fun `watchdog never starts a microphone listener from a receiver`() {
         assertFalse(
-            ProtectionRecoveryScheduler.mayRequestMicrophoneListener(
+            ProtectionRecoveryScheduler.mayStartMicrophoneListener(
                 ProtectionRecoveryScheduler.BOOT_PROBE_REASON,
             ),
         )
-        assertTrue(ProtectionRecoveryScheduler.mayRequestMicrophoneListener("task_removed"))
-        assertTrue(ProtectionRecoveryScheduler.mayRequestMicrophoneListener("periodic"))
+        assertFalse(ProtectionRecoveryScheduler.mayStartMicrophoneListener("task_removed"))
+        assertFalse(ProtectionRecoveryScheduler.mayStartMicrophoneListener("periodic"))
     }
 }

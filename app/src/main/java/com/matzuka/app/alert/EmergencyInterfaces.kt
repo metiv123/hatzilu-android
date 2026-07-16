@@ -10,6 +10,10 @@ interface EmergencySettingsProvider {
 
 interface AlertNotifier { fun show(incidentId: String); fun cancel() }
 interface EventLogger { suspend fun event(component: String, event: String, detail: String = "") }
+interface EmergencySessionPresenter {
+    fun show(incidentId: String, deadlineAt: Long): Boolean
+    fun dismiss(incidentId: String)
+}
 
 interface SmsDispatcher {
     suspend fun send(incidentId: String, recipients: List<ResolvedContact>, message: String, subscriptionId: Int): DispatchResult

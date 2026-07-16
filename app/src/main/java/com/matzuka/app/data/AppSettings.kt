@@ -29,4 +29,9 @@ data class AppSettings(
     val batterySetupVisited: Boolean = false,
     val xiaomiAutostartConfirmed: Boolean = false,
     val lastBootAt: Long = 0L,
+    val cloudGuardianEnabled: Boolean = false,
+    val cloudGuardianDeviceId: String = "",
+    val cloudGuardianEncryptedSecret: String = "",
+    val cloudGuardianRegistered: Boolean = false,
+    val cloudGuardianFcmInstallationId: String = "",
 )

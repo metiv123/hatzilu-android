@@ -11,6 +11,8 @@ import com.matzuka.app.alert.AndroidSmsDispatcher
 import com.matzuka.app.alert.EmergencyActionCoordinator
 import com.matzuka.app.alert.IncidentRepository
 import com.matzuka.app.assistant.AssistantStatusChecker
+import com.matzuka.app.cloud.CloudGuardianFirebase
+import com.matzuka.app.cloud.CloudGuardianManager
 import com.matzuka.app.data.AppSettingsRepository
 import com.matzuka.app.data.DiagnosticsRepository
 import com.matzuka.app.detection.DetectionGate
@@ -36,12 +38,16 @@ class SosApplication : Application() {
     val detector by lazy { protectionOnly("detector"); ExistingHelpWordDetector(this) }
     val incidents by lazy { IncidentRepository(this, applicationScope) }
     val protectionStatus by lazy { ProtectionStatusClient(this, applicationScope) }
+    val cloudGuardian by lazy {
+        protectionOnly("cloudGuardian")
+        CloudGuardianManager(this, applicationScope, settings, health, diagnostics)
+    }
     val emergencyCoordinator by lazy {
         protectionOnly("emergencyCoordinator")
         EmergencyActionCoordinator(
             applicationScope, settings, incidents, AndroidSmsDispatcher(this), AndroidCallDispatcher(this),
             AndroidConsentLocationProvider(this), AndroidEscalationAlarmPlayer(this), AlertNotificationFactory(this),
-            diagnostics, detectionGate,
+            diagnostics, detectionGate, com.matzuka.app.assistant.AssistantSessionGateway,
         )
     }
     val listeningController by lazy {
@@ -52,6 +58,11 @@ class SosApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CloudGuardianFirebase.initialize(this)
+        installCrashDiagnostics()
+        if (ProcessIdentity.isProtectionProcess(this)) {
+            applicationScope.launch { cloudGuardian.syncFromSettings() }
+        }
         applicationScope.launch {
             val previousExit = if (Build.VERSION.SDK_INT >= 30) runCatching {
                 getSystemService(ActivityManager::class.java)
@@ -66,6 +77,18 @@ class SosApplication : Application() {
                 "started",
                 "name=${ProcessIdentity.name(this@SosApplication)} pid=${android.os.Process.myPid()} previousExit=$previousExit",
             )
+        }
+    }
+
+    private fun installCrashDiagnostics() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, failure ->
+            runCatching { diagnostics.crashNow(thread, failure) }
+            if (previous != null) previous.uncaughtException(thread, failure)
+            else {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(10)
+            }
         }
     }
 

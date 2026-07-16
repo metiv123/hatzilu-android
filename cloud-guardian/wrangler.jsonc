@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hatzilu-cloud-guardian",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-13",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "FIREBASE_PROJECT_ID": "hatzilu-guardian",
+    "FIREBASE_CLIENT_EMAIL": "firebase-adminsdk-fbsvc@hatzilu-guardian.iam.gserviceaccount.com"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hatzilu-cloud-guardian",
+      "database_id": "e6a54560-7f76-4599-be8d-d2bef2fca1bf",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  }
+}

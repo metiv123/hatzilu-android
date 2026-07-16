@@ -10,6 +10,7 @@ import android.os.Process
 import com.matzuka.app.BuildConfig
 import com.matzuka.app.app.ProcessIdentity
 import com.matzuka.app.app.SosApplication
+import com.matzuka.app.cloud.CloudGuardianStatus
 import com.matzuka.app.listening.ListeningState
 import com.matzuka.app.setup.SetupTestState
 import kotlinx.coroutines.CoroutineScope
@@ -29,8 +30,10 @@ data class ProtectionRuntimeSnapshot(
     val processId: Int = -1,
     val processStartedAt: Long = 0L,
     val status: ProtectionStatus = ProtectionStatus.INACTIVE,
-    val assistantActive: Boolean = false,
+    val assistantSelected: Boolean = false,
+    val assistantRuntimeBound: Boolean = false,
     val microphonePermission: Boolean = false,
+    val microphoneSilenced: Boolean = false,
     val emergencyRouteReady: Boolean = false,
     val serviceActive: Boolean = false,
     val detectorReady: Boolean = false,
@@ -41,6 +44,13 @@ data class ProtectionRuntimeSnapshot(
     val lastFailure: String = "",
     val restartCount: Int = 0,
     val setupTests: SetupTestState = SetupTestState(),
+    val cloudGuardianStatus: CloudGuardianStatus = CloudGuardianStatus.DISABLED,
+    val cloudLastHeartbeatAt: Long = 0L,
+    val cloudLastHeartbeatAcceptedAt: Long = 0L,
+    val cloudLastRecoveryPushAt: Long = 0L,
+    val cloudLastRecoveryAckAt: Long = 0L,
+    val cloudConsecutiveFailures: Int = 0,
+    val cloudDetail: String = "",
 )
 
 fun ListeningState.stableCode(): String = when (this) {
@@ -61,14 +71,17 @@ class ProtectionStatusProvider : ContentProvider() {
         val app = context?.applicationContext as? SosApplication ?: return null
         val health = app.health.snapshot()
         val tests = app.setupTests.state.value
+        val cloud = app.cloudGuardian.snapshot()
         return Bundle().apply {
             putBoolean(KEY_REACHABLE, true)
             putString(KEY_PROCESS_NAME, ProcessIdentity.name(app))
             putInt(KEY_PROCESS_ID, Process.myPid())
             putLong(KEY_PROCESS_STARTED_AT, app.processStartedAt)
             putString(KEY_STATUS, health.status.name)
-            putBoolean(KEY_ASSISTANT, health.assistantActive)
+            putBoolean(KEY_ASSISTANT_SELECTED, health.assistantSelected)
+            putBoolean(KEY_ASSISTANT_RUNTIME, health.assistantRuntimeBound)
             putBoolean(KEY_MICROPHONE, health.microphonePermission)
+            putBoolean(KEY_MICROPHONE_SILENCED, health.microphoneSilenced)
             putBoolean(KEY_ROUTE, health.emergencyRouteReady)
             putBoolean(KEY_SERVICE, health.serviceActive)
             putBoolean(KEY_DETECTOR, health.detectorReady)
@@ -81,6 +94,13 @@ class ProtectionStatusProvider : ContentProvider() {
             putInt(KEY_TEST_ATTEMPTS, tests.attempts)
             putInt(KEY_TEST_SUCCESSES, tests.successes)
             putBoolean(KEY_TEST_WAITING, tests.waiting)
+            putString(KEY_CLOUD_STATUS, cloud.status.name)
+            putLong(KEY_CLOUD_HEARTBEAT_AT, cloud.lastHeartbeatAt)
+            putLong(KEY_CLOUD_ACCEPTED_AT, cloud.lastHeartbeatAcceptedAt)
+            putLong(KEY_CLOUD_PUSH_AT, cloud.lastRecoveryPushAt)
+            putLong(KEY_CLOUD_ACK_AT, cloud.lastRecoveryAckAt)
+            putInt(KEY_CLOUD_FAILURES, cloud.consecutiveFailures)
+            putString(KEY_CLOUD_DETAIL, cloud.detail)
         }
     }
 
@@ -97,8 +117,10 @@ class ProtectionStatusProvider : ContentProvider() {
         const val KEY_PROCESS_ID = "process_id"
         const val KEY_PROCESS_STARTED_AT = "process_started_at"
         const val KEY_STATUS = "status"
-        const val KEY_ASSISTANT = "assistant"
+        const val KEY_ASSISTANT_SELECTED = "assistant_selected"
+        const val KEY_ASSISTANT_RUNTIME = "assistant_runtime"
         const val KEY_MICROPHONE = "microphone"
+        const val KEY_MICROPHONE_SILENCED = "microphone_silenced"
         const val KEY_ROUTE = "route"
         const val KEY_SERVICE = "service"
         const val KEY_DETECTOR = "detector"
@@ -111,6 +133,13 @@ class ProtectionStatusProvider : ContentProvider() {
         const val KEY_TEST_ATTEMPTS = "test_attempts"
         const val KEY_TEST_SUCCESSES = "test_successes"
         const val KEY_TEST_WAITING = "test_waiting"
+        const val KEY_CLOUD_STATUS = "cloud_status"
+        const val KEY_CLOUD_HEARTBEAT_AT = "cloud_heartbeat_at"
+        const val KEY_CLOUD_ACCEPTED_AT = "cloud_accepted_at"
+        const val KEY_CLOUD_PUSH_AT = "cloud_push_at"
+        const val KEY_CLOUD_ACK_AT = "cloud_ack_at"
+        const val KEY_CLOUD_FAILURES = "cloud_failures"
+        const val KEY_CLOUD_DETAIL = "cloud_detail"
     }
 }
 
@@ -158,8 +187,10 @@ class ProtectionStatusClient(
         status = runCatching {
             ProtectionStatus.valueOf(getString(ProtectionStatusProvider.KEY_STATUS).orEmpty())
         }.getOrDefault(ProtectionStatus.INACTIVE),
-        assistantActive = getBoolean(ProtectionStatusProvider.KEY_ASSISTANT),
+        assistantSelected = getBoolean(ProtectionStatusProvider.KEY_ASSISTANT_SELECTED),
+        assistantRuntimeBound = getBoolean(ProtectionStatusProvider.KEY_ASSISTANT_RUNTIME),
         microphonePermission = getBoolean(ProtectionStatusProvider.KEY_MICROPHONE),
+        microphoneSilenced = getBoolean(ProtectionStatusProvider.KEY_MICROPHONE_SILENCED),
         emergencyRouteReady = getBoolean(ProtectionStatusProvider.KEY_ROUTE),
         serviceActive = getBoolean(ProtectionStatusProvider.KEY_SERVICE),
         detectorReady = getBoolean(ProtectionStatusProvider.KEY_DETECTOR),
@@ -174,6 +205,15 @@ class ProtectionStatusClient(
             successes = getInt(ProtectionStatusProvider.KEY_TEST_SUCCESSES),
             waiting = getBoolean(ProtectionStatusProvider.KEY_TEST_WAITING),
         ),
+        cloudGuardianStatus = runCatching {
+            CloudGuardianStatus.valueOf(getString(ProtectionStatusProvider.KEY_CLOUD_STATUS).orEmpty())
+        }.getOrDefault(CloudGuardianStatus.DISABLED),
+        cloudLastHeartbeatAt = getLong(ProtectionStatusProvider.KEY_CLOUD_HEARTBEAT_AT),
+        cloudLastHeartbeatAcceptedAt = getLong(ProtectionStatusProvider.KEY_CLOUD_ACCEPTED_AT),
+        cloudLastRecoveryPushAt = getLong(ProtectionStatusProvider.KEY_CLOUD_PUSH_AT),
+        cloudLastRecoveryAckAt = getLong(ProtectionStatusProvider.KEY_CLOUD_ACK_AT),
+        cloudConsecutiveFailures = getInt(ProtectionStatusProvider.KEY_CLOUD_FAILURES),
+        cloudDetail = getString(ProtectionStatusProvider.KEY_CLOUD_DETAIL).orEmpty(),
     )
 
     private companion object { const val POLL_INTERVAL_MS = 1_000L }

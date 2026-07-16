@@ -38,7 +38,9 @@ class ListeningController(
     private val assistant: AssistantStatusChecker,
     private val health: HealthRepository,
     private val diagnostics: DiagnosticsRepository,
-    private val recorderFactory: () -> AudioRecorder = { AndroidAudioRecorder(context) },
+    private val recorderFactory: ((Boolean) -> Unit) -> AudioRecorder = { callback ->
+        AndroidAudioRecorder(context, callback)
+    },
 ) {
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow<ListeningState>(ListeningState.Stopped)
@@ -128,7 +130,7 @@ class ListeningController(
             val routeReady = ProtectionReadiness.emergencyRouteReady(context, settings, appSettings)
             health.update {
                 it.copy(
-                    assistantActive = assistantActive,
+                    assistantSelected = assistantActive,
                     microphonePermission = microphoneGranted,
                     emergencyRouteReady = routeReady,
                 )
@@ -153,7 +155,25 @@ class ListeningController(
                 detectorInitialized = true
                 health.update { it.copy(detectorReady = true) }
             }
-            val local = recorderFactory().also { recorder = it }
+            val local = recorderFactory { silenced ->
+                if (mine == generation) {
+                    health.update {
+                        it.copy(
+                            microphoneSilenced = silenced,
+                            lastFailure = if (silenced) "microphone_client_silenced" else it.lastFailure?.takeUnless { failure ->
+                                failure == "microphone_client_silenced"
+                            },
+                        )
+                    }
+                    scope.launch {
+                        diagnostics.event(
+                            "audio",
+                            "client_silenced_changed",
+                            "generation=$mine silenced=$silenced",
+                        )
+                    }
+                }
+            }.also { recorder = it }
             setState(ListeningState.Listening)
             val result = local.start { frame ->
                 val now = System.currentTimeMillis()
@@ -165,7 +185,7 @@ class ListeningController(
                     val routeReady = ProtectionReadiness.emergencyRouteReady(context, settings, currentSettings)
                     health.update {
                         it.copy(
-                            assistantActive = assistantActive,
+                            assistantSelected = assistantActive,
                             microphonePermission = microphoneGranted,
                             emergencyRouteReady = routeReady,
                         )
@@ -182,7 +202,12 @@ class ListeningController(
                 if (now - lastWakeRenewalAt >= 5 * 60_000L) renewWakeLock()
                 if (healthySince == 0L) healthySince = now
                 if (now - healthySince >= 30_000L) attempt = 0
-                health.update { it.copy(lastAudioFrameAt = now, lastFailure = null) }
+                health.update {
+                    it.copy(
+                        lastAudioFrameAt = now,
+                        lastFailure = if (it.microphoneSilenced) "microphone_client_silenced" else null,
+                    )
+                }
                 buffer.append(frame)?.let { window ->
                     val detection = detector.process(window)
                     health.update { current -> current.copy(lastDetectorHeartbeatAt = System.currentTimeMillis()) }
@@ -212,6 +237,7 @@ class ListeningController(
             delay(wait)
         }
         recorder?.stop(); recorder = null
+        health.update { it.copy(microphoneSilenced = false) }
         setupMode = false
         releaseWakeLock()
     }

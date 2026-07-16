@@ -17,6 +17,14 @@ class AlertActionReceiver : BroadcastReceiver() {
                 when (intent.action) {
                     ACTION_CANCEL -> app.emergencyCoordinator.cancel(id)
                     ACTION_ESCALATE -> app.emergencyCoordinator.escalate(id)
+                    ACTION_SESSION_SHOWN -> app.emergencyCoordinator.confirmSessionShown(
+                        id,
+                        intent.getLongExtra(EXTRA_SESSION_DEADLINE, 0L),
+                    )
+                    ACTION_SESSION_FAILED -> app.emergencyCoordinator.sessionFailed(
+                        id,
+                        intent.getStringExtra(EXTRA_FAILURE_REASON).orEmpty().ifBlank { "unknown" },
+                    )
                 }
             } finally {
                 pending.finish()
@@ -26,6 +34,10 @@ class AlertActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_CANCEL = "com.matzuka.app.ACTION_CANCEL_INCIDENT"
         const val ACTION_ESCALATE = "com.matzuka.app.ACTION_ESCALATE_INCIDENT"
+        const val ACTION_SESSION_SHOWN = "com.matzuka.app.ACTION_INCIDENT_SESSION_SHOWN"
+        const val ACTION_SESSION_FAILED = "com.matzuka.app.ACTION_INCIDENT_SESSION_FAILED"
         const val EXTRA_INCIDENT_ID = "incident_id"
+        const val EXTRA_SESSION_DEADLINE = "session_deadline"
+        const val EXTRA_FAILURE_REASON = "failure_reason"
     }
 }

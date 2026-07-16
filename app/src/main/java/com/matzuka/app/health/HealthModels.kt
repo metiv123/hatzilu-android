@@ -9,8 +9,10 @@ enum class ProtectionStatus { ACTIVE, RECOVERING, INACTIVE }
 
 data class ListenerHealthState(
     val status: ProtectionStatus = ProtectionStatus.INACTIVE,
-    val assistantActive: Boolean = false,
+    val assistantSelected: Boolean = false,
+    val assistantRuntimeBound: Boolean = false,
     val microphonePermission: Boolean = false,
+    val microphoneSilenced: Boolean = false,
     val emergencyRouteReady: Boolean = false,
     val serviceActive: Boolean = false,
     val detectorReady: Boolean = false,
@@ -34,7 +36,8 @@ class HealthRepository {
 
     private fun evaluate(value: ListenerHealthState): ListenerHealthState {
         val frameFresh = System.currentTimeMillis() - value.lastAudioFrameAt <= 60_000L
-        val active = value.assistantActive && value.microphonePermission && value.emergencyRouteReady &&
+        val active = value.assistantSelected && value.assistantRuntimeBound && value.microphonePermission &&
+            !value.microphoneSilenced && value.emergencyRouteReady &&
             value.serviceActive && value.detectorReady && frameFresh && value.lastFailure == null &&
             value.listeningState is ListeningState.Listening
         val recovering = value.listeningState is ListeningState.Starting ||

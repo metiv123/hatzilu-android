@@ -1,75 +1,68 @@
-# Hatzilu Android / הצילו
+# Hatzilu / הצילו 3.0.7
 
-אפליקציית Android ניסיונית לסיוע בעת מצוקה עבור בני הגיל השלישי ואנשים בסיכון.
+אפליקציית Android מקומית שמאזינה למילה “הצילו”, מציגה מסך חירום ומסלימה לאנשי קשר שהוגדרו מראש. הפרויקט נכתב ב־Kotlin וב־Jetpack Compose, ומסך החירום המבודד משתמש ב־Android Views פשוטים.
 
-> **אזהרת בטיחות:** גרסה 3.0.5 אינה מאומתת לשימוש חירום בשטח ואינה תחליף למוקד חירום, לחצן מצוקה מאושר או השגחה אנושית. טרם בוצעו אימות קולי על אוכלוסיית היעד, מבחן שמונה שעות מלא או מטריצת מכשירי Xiaomi/Samsung.
+> האפליקציה עדיין אינה מאומתת קלינית או מאומתת בשטח. אין להסתמך עליה כמוצר חירום לפני בדיקות ארוכות במכשירים ובקולות אמת.
 
-## מה האפליקציה עושה
+## עקרונות
 
-- מאזינה מקומית למילת המצוקה "הצילו" באמצעות `AudioRecord` ומודל LiteRT/TFLite.
-- אינה שומרת שמע, אינה שולחת שמע ואינה מבקשת הרשאת Internet.
-- משתמשת ב־`VoiceInteractionService` וב־Foreground Service מסוג `microphone` לצורך עבודה ברקע.
-- מציגה ספירת חירום של 30 שניות לאחר זיהוי.
-- מאפשרת ביטול, הסלמה מיידית או הסלמה אוטומטית.
-- בעת הסלמה שולחת SMS לאנשי הקשר ומנסה להתקשר לאיש הקשר הראשי.
-- אינה מבקשת Audio Focus ואינה משנה את עוצמת המוזיקה.
+- זיהוי מקומי בלבד באמצעות `AudioRecord` ומודל LiteRT ארוז.
+- ההאזנה והזיהוי נשארים מקומיים: אין העלאת שמע ואין שמירת הקלטות.
+- שומר הענן האופציונלי משתמש ב־Internet רק לדופק טכני ולפוש התאוששות. הוא אינו שולח שמע, מיקום, אנשי קשר או אירועי מצוקה.
+- אין `SpeechRecognizer`, ‏Audio Focus או שינוי עוצמת מוזיקה במסלול ההאזנה.
+- האפליקציה חייבת להיבחר כעוזר הדיגיטלי.
+- `SosVoiceInteractionService` הוא בעל ה־foreground והמיקרופון; ה־watchdog אינו מתחיל מיקרופון מהרקע.
+- אם Android אינו מחזיר את ההגנה, מופיעה התראה עם פעולת התאוששות בלחיצה אחת.
+- Force Stop ידני אינו ניתן לעקיפה באפליקציית Android רגילה.
 
-## מצב הפרויקט
+## חירום
 
-- גרסה: `3.0.5`
-- `applicationId`: `com.matzuka.app`
-- `minSdk`: 26
-- `compileSdk` / `targetSdk`: 35
-- ענף ציבורי ראשי: `main`
+לאחר זיהוי נשמר incident. הספירה האוטומטית מתחילה רק לאחר שמסך החירום מאשר שהוא מוצג. המשתמש יכול לבטל או להסלים מיד. לאחר 30 שניות מתבצעים SMS, שלושה פולסים ושיחה לאיש הקשר הראשי. מיקום חד־פעמי מצורף רק בהסכמה.
 
-המודל המצורף אומן על נתונים סינתטיים. הוא מתאים לבדיקת הצינור הטכני, אך אינו מוכיח דיוק על קולות אמיתיים של בני הגיל השלישי. ראו [MODEL_CARD.md](MODEL_CARD.md) ו־[VOICE_DETECTION_RESEARCH.md](VOICE_DETECTION_RESEARCH.md).
+המערכת מבדילה בין בקשת SMS לבין callback שליחה, ובין בקשת שיחה לבין מצב שיחה שנצפה. פעולות חיצוניות אינן מסומנות כהצלחה רק מפני שה־API לא זרק חריגה.
 
 ## בנייה
 
-דרישות:
-
-- JDK 17
-- Android SDK 35
-
-Windows:
+דרישות: JDK 17 ו־Android SDK 35.
 
 ```powershell
-.\gradlew.bat test lint assembleDebug verifyProductionPolicy
+./gradlew test
+./gradlew lint
+./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 
-macOS / Linux:
-
-```bash
-./gradlew test lint assembleDebug verifyProductionPolicy
-```
-
-APK הבדיקה נוצר תחת:
+חתימת ייצור נטענת רק ממשתני סביבה:
 
 ```text
-app/build/outputs/apk/debug/
+HATZILU_RELEASE_STORE_FILE
+HATZILU_RELEASE_STORE_PASSWORD
+HATZILU_RELEASE_KEY_ALIAS
+HATZILU_RELEASE_KEY_PASSWORD
 ```
 
-## חתימת Release
-
-מפתח החתימה אינו נמצא במאגר. בניית release חתומה משתמשת רק במשתני הסביבה המתועדים ב־[SIGNING.md](SIGNING.md).
+המפתח והסיסמאות אינם נשמרים במאגר.
 
 ## מסמכים
 
-- [ארכיטקטורה](ARCHITECTURE.md)
-- [Audit ראשוני](AUDIT_M0.md)
-- [התקנה ובדיקות מכשיר](INSTALLATION.md)
-- [פרטיות](PRIVACY.md)
-- [מטריצת בדיקות](TEST_MATRIX.md)
-- [Release notes](RELEASE_NOTES.md)
-- [עמידות ברקע](RESILIENCE_FIX_NOTES.md)
+- `ARCHITECTURE.md` — ארכיטקטורה ומחזורי חיים.
+- `INSTALLATION.md` — התקנה והגדרת Xiaomi.
+- `TEST_MATRIX.md` — בדיקות אוטומטיות ובדיקות מכשיר.
+- `MODEL_CARD.md` — מגבלות מודל הקול הסינתטי.
+- `PRIVACY.md` — שמירת מידע ופרטיות.
+- `RELEASE_NOTES.md` — שינויי 3.0.7 ומגבלות מסירה.
+- `PUBLIC_STATUS_3.0.7.md` — מה עובד, מה עדיין דורש תיקון ומהי החלטת ההמשך.
+- `AUDIT_M0.md` ו־`VERSION_HISTORY.md` — תיעוד היישום הישן לצורכי ביקורת בלבד.
 
-## דיווח ותרומה
+## סטטוס אימות
 
-- תקלת רקע או אתחול: השתמשו בתבנית `Background reliability`.
-- בעיית זיהוי: השתמשו בתבנית `Voice detection` ואל תצרפו הקלטות או פרטים אישיים ל־Issue ציבורי.
-- חולשת אבטחה: פעלו לפי [SECURITY.md](SECURITY.md), ולא דרך Issue ציבורי.
-- Pull Requests מתקבלים בכפוף ל־[CONTRIBUTING.md](CONTRIBUTING.md).
+הבדיקות האוטומטיות אינן תחליף לבדיקות הבאות:
 
-## רישיון
+- שמונה שעות עם מסך כבוי.
+- OneKeyClean, ‏reboot ו־overnight ב־Xiaomi.
+- Samsung ו־Android נקי.
+- מוזיקה, שיחה, WhatsApp ושחרור המיקרופון.
+- SMS ושיחה אמיתיים בכל תצורת SIM.
+- קולות אמיתיים של קהל היעד ורעשי טלוויזיה/בית.
 
-המאגר ציבורי לעיון ולתרומות, אך אינו פרויקט קוד פתוח. כל הזכויות שמורות ל־`metiv123`; ראו [LICENSE](LICENSE).
+מודל 3.0.7 הוא bootstrap סינתטי ומיועד לבדיקת pipeline, לא להוכחת דיוק מבצעי. שיפור המודל הקולי נשמר לעדכון נפרד.

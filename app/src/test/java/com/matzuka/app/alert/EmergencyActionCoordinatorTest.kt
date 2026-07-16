@@ -24,7 +24,7 @@ class EmergencyActionCoordinatorTest {
         val alarm = FakeAlarm()
         val coordinator = coordinator(store, sms, call, alarm)
 
-        coordinator.onDetection(DetectionResult(true, .98f))
+        detectAndShow(coordinator, store)
         assertEquals(IncidentStatus.COUNTDOWN, store.value?.status)
         advanceTimeBy(30_001L)
         runCurrent()
@@ -41,7 +41,7 @@ class EmergencyActionCoordinatorTest {
         val store = MemoryIncidentStore()
         val sms = FakeSms(); val call = FakeCall(); val alarm = FakeAlarm()
         val coordinator = coordinator(store, sms, call, alarm)
-        coordinator.onDetection(DetectionResult(true, .98f))
+        detectAndShow(coordinator, store)
         coordinator.cancel(store.value!!.id)
         advanceTimeBy(31_000L); runCurrent()
         assertEquals(IncidentStatus.CANCELLED, store.value?.status)
@@ -61,7 +61,7 @@ class EmergencyActionCoordinatorTest {
             },
         )
 
-        coordinator.onDetection(DetectionResult(true, .98f))
+        detectAndShow(coordinator, store)
         advanceTimeBy(30_001L)
         runCurrent()
 
@@ -83,6 +83,9 @@ class EmergencyActionCoordinatorTest {
 
         coordinator.resumePendingIncident()
         coordinator.resumePendingIncident()
+        assertEquals(IncidentStatus.DETECTED, store.value?.status)
+        coordinator.confirmSessionShown(store.value!!.id, System.currentTimeMillis() + 30_000L)
+        advanceTimeBy(30_001L)
         runCurrent()
 
         assertEquals(IncidentStatus.COMPLETED, store.value?.status)
@@ -107,7 +110,7 @@ class EmergencyActionCoordinatorTest {
             FakeAlarm(),
         )
 
-        coordinator.onDetection(DetectionResult(true, .98f))
+        detectAndShow(coordinator, store)
         advanceTimeBy(30_001L)
         runCurrent()
 
@@ -134,7 +137,7 @@ class EmergencyActionCoordinatorTest {
             },
         )
 
-        coordinator.onDetection(DetectionResult(true, .98f))
+        detectAndShow(coordinator, store)
         advanceTimeBy(30_001L)
         runCurrent()
 
@@ -155,8 +158,37 @@ class EmergencyActionCoordinatorTest {
             },
         )
 
-        coordinator.onDetection(DetectionResult(true, .98f))
+        detectAndShow(coordinator, store)
         advanceTimeBy(33_001L)
+        runCurrent()
+
+        assertEquals(IncidentStatus.PARTIAL_FAILURE, store.value?.status)
+        assertEquals(1, sms.calls)
+        assertEquals(1, call.calls)
+    }
+
+    @Test fun `detection never auto escalates before visible session confirmation`() = runTest {
+        val store = MemoryIncidentStore()
+        val sms = FakeSms(); val call = FakeCall(); val alarm = FakeAlarm()
+        val coordinator = coordinator(store, sms, call, alarm)
+
+        coordinator.onDetection(DetectionResult(true, .99f))
+        assertEquals(IncidentStatus.DETECTED, store.value?.status)
+        advanceTimeBy(60_000L)
+        runCurrent()
+
+        assertEquals(0, sms.calls)
+        assertEquals(0, call.calls)
+        assertEquals(0, alarm.calls)
+    }
+
+    @Test fun `manual escalation from notification is allowed while awaiting session`() = runTest {
+        val store = MemoryIncidentStore()
+        val sms = FakeSms(); val call = FakeCall(); val alarm = FakeAlarm()
+        val coordinator = coordinator(store, sms, call, alarm)
+
+        coordinator.onDetection(DetectionResult(true, .99f))
+        coordinator.escalate(store.value!!.id)
         runCurrent()
 
         assertEquals(IncidentStatus.COMPLETED, store.value?.status)
@@ -179,6 +211,10 @@ class EmergencyActionCoordinatorTest {
         logger: EventLogger = object : EventLogger {
             override suspend fun event(component: String, event: String, detail: String) = Unit
         },
+        sessions: EmergencySessionPresenter = object : EmergencySessionPresenter {
+            override fun show(incidentId: String, deadlineAt: Long) = true
+            override fun dismiss(incidentId: String) = Unit
+        },
     ) = EmergencyActionCoordinator(
         this,
         object : EmergencySettingsProvider {
@@ -194,7 +230,14 @@ class EmergencyActionCoordinatorTest {
         notifier,
         logger,
         DetectionGate(),
+        sessions,
     )
+
+    private suspend fun detectAndShow(coordinator: EmergencyActionCoordinator, store: MemoryIncidentStore) {
+        coordinator.onDetection(DetectionResult(true, .98f))
+        assertEquals(IncidentStatus.DETECTED, store.value?.status)
+        coordinator.confirmSessionShown(store.value!!.id, System.currentTimeMillis() + 30_000L)
+    }
 
     private class MemoryIncidentStore : IncidentStore {
         var value: EmergencyIncident? = null
@@ -206,12 +249,22 @@ class EmergencyActionCoordinatorTest {
     private class FakeSms : SmsDispatcher {
         var calls = 0
         override suspend fun send(incidentId: String, recipients: List<ResolvedContact>, message: String, subscriptionId: Int): DispatchResult {
-            calls++; assertTrue(message.contains("זוהתה קריאת מצוקה") || message.contains("מיקום")); return DispatchResult(recipients.size, recipients.size)
+            calls++
+            assertTrue(message.contains("זוהתה קריאת מצוקה") || message.contains("מיקום"))
+            return DispatchResult(
+                attempted = recipients.size,
+                accepted = recipients.size,
+                requestedParts = recipients.size,
+                confirmedSentParts = recipients.size,
+            )
         }
     }
     private class FakeCall : CallDispatcher {
         var calls = 0
-        override suspend fun call(primary: ResolvedContact, settings: AppSettings): CallResult { calls++; return CallResult(true) }
+        override suspend fun call(primary: ResolvedContact, settings: AppSettings): CallResult {
+            calls++
+            return CallResult(requested = true, started = true)
+        }
     }
     private open class FakeAlarm : EscalationAlarmPlayer {
         var calls = 0

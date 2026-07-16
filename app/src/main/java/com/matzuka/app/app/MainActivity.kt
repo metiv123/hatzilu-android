@@ -58,10 +58,12 @@ import com.matzuka.app.alert.AndroidCallDispatcher
 import com.matzuka.app.alert.AndroidSmsDispatcher
 import com.matzuka.app.alert.AlertActionReceiver
 import com.matzuka.app.alert.IncidentStatus
+import com.matzuka.app.assistant.SosVoiceInteractionService
+import com.matzuka.app.cloud.CloudGuardianControlReceiver
+import com.matzuka.app.cloud.CloudGuardianStatus
 import com.matzuka.app.data.AppSettings
 import com.matzuka.app.data.PhoneNumberValidator
 import com.matzuka.app.health.ProtectionStatus
-import com.matzuka.app.listening.ListeningForegroundService
 import com.matzuka.app.setup.CallAccountOption
 import com.matzuka.app.setup.SmsSubscriptionOption
 import com.matzuka.app.setup.TelephonyOptionsProvider
@@ -93,7 +95,7 @@ class MainActivity : ComponentActivity() {
             val settings = app.settings.current()
             if (settings.setupCompleted && settings.protectionEnabled && app.assistantStatus.isActive() &&
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                val requested = ListeningForegroundService.start(this@MainActivity, source = "ui_foreground")
+                val requested = SosVoiceInteractionService.startFromVisibleUi(this@MainActivity, source = "ui_foreground")
                 app.diagnostics.event("app", "foreground_listener_ensured")
                 app.diagnostics.event("app", "foreground_listener_request", "requested=$requested")
             }
@@ -172,7 +174,7 @@ class MainActivity : ComponentActivity() {
             appendLine("protectionProcess=${health.processName} pid=${health.processId} ageMs=${age(health.processStartedAt)}")
             appendLine("setupCompleted=${settings.setupCompleted}")
             appendLine("protectionEnabled=${settings.protectionEnabled}")
-            appendLine("assistantActive=${app.assistantStatus.isActive()}")
+            appendLine("assistantSelected=${app.assistantStatus.isActive()}")
             appendLine("permissions=$permissions")
             appendLine("contactsReady=${app.settings.resolveContacts(settings).isNotEmpty()} contactsCount=${settings.contacts.size}")
             appendLine("smsSubscriptionId=${settings.smsSubscriptionId}")
@@ -181,9 +183,20 @@ class MainActivity : ComponentActivity() {
             appendLine("batterySetupVisited=${settings.batterySetupVisited}")
             appendLine("batteryOptimizationIgnored=$batteryIgnored")
             appendLine("xiaomiAutostartConfirmed=${settings.xiaomiAutostartConfirmed}")
+            appendLine("cloudGuardianEnabled=${settings.cloudGuardianEnabled}")
+            appendLine("cloudGuardianRegistered=${settings.cloudGuardianRegistered}")
+            appendLine("cloudGuardianStatus=${health.cloudGuardianStatus}")
+            appendLine("cloudLastHeartbeatAgeMs=${age(health.cloudLastHeartbeatAt)}")
+            appendLine("cloudLastHeartbeatAcceptedAgeMs=${age(health.cloudLastHeartbeatAcceptedAt)}")
+            appendLine("cloudLastRecoveryPushAgeMs=${age(health.cloudLastRecoveryPushAt)}")
+            appendLine("cloudLastRecoveryAckAgeMs=${age(health.cloudLastRecoveryAckAt)}")
+            appendLine("cloudConsecutiveFailures=${health.cloudConsecutiveFailures}")
+            appendLine("cloudDetail=${health.cloudDetail}")
             appendLine("healthStatus=${health.status}")
-            appendLine("protectionAssistantActive=${health.assistantActive}")
+            appendLine("protectionAssistantSelected=${health.assistantSelected}")
+            appendLine("protectionAssistantRuntimeBound=${health.assistantRuntimeBound}")
             appendLine("protectionMicrophonePermission=${health.microphonePermission}")
+            appendLine("protectionMicrophoneSilenced=${health.microphoneSilenced}")
             appendLine("emergencyRouteReady=${health.emergencyRouteReady}")
             appendLine("serviceActive=${health.serviceActive}")
             appendLine("listeningState=${health.listeningStateCode}")
@@ -199,8 +212,12 @@ class MainActivity : ComponentActivity() {
             appendLine("incidentDeadlineDeltaMs=${incident?.let { it.deadlineAt - now } ?: 0L}")
             appendLine("incidentSmsAttempted=${incident?.smsAttempted ?: false}")
             appendLine("incidentSmsAccepted=${incident?.smsAcceptedCount ?: 0}/${incident?.smsRecipientCount ?: 0}")
+            appendLine("incidentSmsSentParts=${incident?.smsSentPartCount ?: 0}/${incident?.smsPartCount ?: 0}")
+            appendLine("incidentSmsDeliveredParts=${incident?.smsDeliveredPartCount ?: 0}")
+            appendLine("incidentSmsFailedParts=${incident?.smsFailedPartCount ?: 0}")
             appendLine("incidentCallAttempted=${incident?.callAttempted ?: false}")
             appendLine("incidentCallRequested=${incident?.callRequested ?: false}")
+            appendLine("incidentCallStarted=${incident?.callStarted ?: false}")
             appendLine("incidentAlarmCompleted=${incident?.alarmCompleted ?: false}")
             appendLine("incidentDetail=${incident?.detail.orEmpty()}")
             appendLine("recentProcessExits=$exits")
@@ -274,7 +291,7 @@ private fun SetupScreen(app: SosApplication, activity: MainActivity, settings: A
         }
     }
     LaunchedEffect(tests.attempts) {
-        if (tests.attempts >= 5) ListeningForegroundService.stop(activity)
+        if (tests.attempts >= 5) SosVoiceInteractionService.stopListening(activity)
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -393,9 +410,24 @@ private fun SetupScreen(app: SosApplication, activity: MainActivity, settings: A
             Text(if (tests.waiting) "אמרו עכשיו: הצילו" else if (tests.passed) "הבדיקה עברה" else "לחצו והגידו הצילו בתוך 8 שניות")
             Button(onClick = {
                 scope.launch { app.diagnostics.event("setup", "voice_test_pressed", "attempt=${tests.attempts + 1}") }
-                ListeningForegroundService.startSetupTest(activity)
+                SosVoiceInteractionService.startSetupTestFromVisibleUi(activity)
             }, enabled = permissionsGranted && tests.attempts < 5 && !tests.waiting, modifier = Modifier.fillMaxWidth()) { Text("התחלת ניסיון") }
             if (!permissionsGranted) Text("הבדיקה נעולה עד אישור כל ההרשאות.", color = Color(0xFF8B0000))
+        }
+
+        StepCard("7. שומר ענן") {
+            Text("אם ההאזנה תיפסק, השרת ישלח לטלפון התראה עם לחצן אחד להפעלת ההגנה מחדש.")
+            Text("נשלחים רק מזהה אקראי ומצב טכני. שמע, מיקום ואנשי קשר אינם נשלחים.")
+            Button(onClick = {
+                scope.launch {
+                    val enable = !settings.cloudGuardianEnabled
+                    app.settings.update { it.copy(cloudGuardianEnabled = enable) }
+                    app.diagnostics.event("setup", "cloud_guardian_consent", "enabled=$enable")
+                    message = if (enable) "שומר הענן יופעל בסיום ההתקנה" else "שומר הענן כבוי"
+                }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (settings.cloudGuardianEnabled) "שומר הענן מאושר ✓" else "הפעלת שומר הענן")
+            }
         }
 
         val contactsReady = app.settings.resolveContacts(settings).isNotEmpty()
@@ -405,7 +437,7 @@ private fun SetupScreen(app: SosApplication, activity: MainActivity, settings: A
         Button(onClick = {
             scope.launch {
                 app.settings.update { it.copy(setupCompleted = true, protectionEnabled = true) }
-                ListeningForegroundService.start(activity, source = "setup_completed")
+                SosVoiceInteractionService.startFromVisibleUi(activity, source = "setup_completed")
                 message = "ההגנה פעילה"
             }
         }, enabled = permissionsGranted && assistantActive && contactsReady && simsReady && batteryReady && tests.passed, modifier = Modifier.fillMaxWidth().height(64.dp)) {
@@ -470,10 +502,87 @@ private fun StatusScreen(app: SosApplication, activity: MainActivity, settings: 
         Text("הצילו", fontSize = 38.sp, fontWeight = FontWeight.Bold)
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(when (health.status) { ProtectionStatus.ACTIVE -> "ההגנה פעילה"; ProtectionStatus.RECOVERING -> "ההגנה מתאוששת"; ProtectionStatus.INACTIVE -> "ההגנה אינה פעילה" }, color = color, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("מצב האזנה: ${health.listeningStateCode}")
-            if (health.lastFailure.isNotBlank()) Text("שגיאה: ${health.lastFailure}")
-            if (!health.reachable) Text("תהליך ההגנה אינו זמין", color = Color(0xFFB3261E))
+            Text(
+                when (health.status) {
+                    ProtectionStatus.ACTIVE -> "הטלפון מאזין כעת למילה הצילו"
+                    ProtectionStatus.RECOVERING -> "הטלפון מנסה לחדש את ההאזנה"
+                    ProtectionStatus.INACTIVE -> "יש להפעיל מחדש את ההגנה"
+                },
+                textAlign = TextAlign.Center,
+            )
+            if (health.lastFailure.isNotBlank()) Text("פרטי התקלה זמינים בדוח הלוגים")
+            if (!health.reachable) Text("שירות ההגנה אינו זמין כרגע", color = Color(0xFFB3261E))
         } }
+        if (settings.protectionEnabled && health.status != ProtectionStatus.ACTIVE) {
+            Button(
+                onClick = { SosVoiceInteractionService.resumeFromVisibleUi(activity) },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text("הפעלת ההגנה מחדש", fontSize = 22.sp) }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val cloudHealthy = settings.cloudGuardianEnabled && health.cloudGuardianStatus == CloudGuardianStatus.CONNECTED
+                val cloudProblem = settings.cloudGuardianEnabled && health.cloudGuardianStatus in setOf(
+                    CloudGuardianStatus.DEGRADED,
+                    CloudGuardianStatus.ERROR,
+                    CloudGuardianStatus.NOT_CONFIGURED,
+                )
+                val cloudTitle = when {
+                    !settings.cloudGuardianEnabled -> "שומר הענן כבוי"
+                    cloudHealthy -> "שומר הענן מחובר"
+                    health.cloudGuardianStatus == CloudGuardianStatus.RECOVERY_PUSH_RECEIVED -> "התקבלה התרעת התאוששות"
+                    health.cloudGuardianStatus == CloudGuardianStatus.RECOVERING -> "שומר הענן מחדש את ההגנה"
+                    cloudProblem -> "שומר הענן דורש בדיקה"
+                    else -> "שומר הענן מתחבר"
+                }
+                Text(
+                    cloudTitle,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = when { cloudHealthy -> Color(0xFF167A3E); cloudProblem -> Color(0xFFB3261E); settings.cloudGuardianEnabled -> Color(0xFFB26A00); else -> Color.Unspecified },
+                )
+                Text(
+                    if (settings.cloudGuardianEnabled) {
+                        "אם ההאזנה תיפסק, תישלח לטלפון התראה עם לחצן אחד לחידוש ההגנה."
+                    } else {
+                        "שומר הענן מאפשר לטלפון לקבל התרעת התאוששות גם לאחר סגירת האפליקציה."
+                    },
+                )
+                Text("לא נשלחים שמע, מיקום או אנשי קשר.")
+                Button(onClick = {
+                    scope.launch {
+                        if (settings.cloudGuardianEnabled) {
+                            app.settings.update { it.copy(cloudGuardianEnabled = false) }
+                            CloudGuardianControlReceiver.requestDisable(activity)
+                            app.diagnostics.event("status", "cloud_guardian_toggled", "enabled=false")
+                        } else {
+                            app.settings.update { it.copy(cloudGuardianEnabled = true) }
+                            CloudGuardianControlReceiver.requestSync(activity)
+                            app.diagnostics.event("status", "cloud_guardian_toggled", "enabled=true")
+                        }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (settings.cloudGuardianEnabled) "כיבוי שומר הענן" else "הפעלת שומר הענן", fontSize = 20.sp)
+                }
+                if (cloudProblem && health.cloudGuardianStatus != CloudGuardianStatus.NOT_CONFIGURED) {
+                    Button(
+                        onClick = { CloudGuardianControlReceiver.requestSync(activity) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("בדיקת חיבור מחדש", fontSize = 20.sp) }
+                }
+                if (settings.cloudGuardianEnabled && health.cloudGuardianStatus == CloudGuardianStatus.NOT_CONFIGURED) {
+                    Text("שירות הענן עדיין אינו מוגדר בגרסה זו.", color = Color(0xFF8B0000))
+                }
+            }
+        }
+        if (incident?.status == IncidentStatus.DETECTED) {
+            Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("זוהתה קריאת מצוקה", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("מסך החירום עדיין לא אושר כמוצג. לא תתבצע הסלמה אוטומטית במצב זה.")
+                Button(onClick = { activity.sendIncidentAction(AlertActionReceiver.ACTION_CANCEL, incident!!.id) }, modifier = Modifier.fillMaxWidth()) { Text("אני בסדר — ביטול") }
+                Button(onClick = { activity.sendIncidentAction(AlertActionReceiver.ACTION_ESCALATE, incident!!.id) }, modifier = Modifier.fillMaxWidth()) { Text("הזעק עזרה עכשיו") }
+            } }
+        }
         if (incident?.status == IncidentStatus.COUNTDOWN) {
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("אירוע מצוקה פעיל", fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -486,7 +595,7 @@ private fun StatusScreen(app: SosApplication, activity: MainActivity, settings: 
         if (isXiaomi && (!settings.xiaomiAutostartConfirmed || !batteryOptimizationsIgnored)) {
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("נדרשת הגדרת שרידות ברקע", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF8B0000))
-                Text("ב-Xiaomi: הגדרות ← אפליקציות ← הרשאות ← הפעלה אוטומטית ברקע ← הצילו; ובהגדרות הסוללה בחרו ללא הגבלות.")
+                Text("ב-Xiaomi: אשרו הפעלה אוטומטית ברקע, בחרו סוללה ללא הגבלות, ונעלו את הצילו במסך האפליקציות האחרונות אם מופיע סמל מנעול.")
                 Button(onClick = {
                     batterySettingsLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }, modifier = Modifier.fillMaxWidth()) { Text("פתיחת הגדרות סוללה") }
@@ -509,14 +618,18 @@ private fun StatusScreen(app: SosApplication, activity: MainActivity, settings: 
                 val enable = !current.protectionEnabled
                 app.settings.update { it.copy(protectionEnabled = enable) }
                 app.diagnostics.event("status", "protection_toggled", "enabled=$enable")
-                if (enable) ListeningForegroundService.start(activity, source = "protection_toggle") else ListeningForegroundService.stop(activity)
+                if (enable) SosVoiceInteractionService.startFromVisibleUi(activity, source = "protection_toggle")
+                else SosVoiceInteractionService.stopListening(activity)
             } finally {
                 protectionToggleInProgress = false
             }
         } }, enabled = !protectionToggleInProgress, modifier = Modifier.fillMaxWidth()) {
             Text(if (settings.protectionEnabled) "כיבוי ההגנה" else "הפעלת ההגנה")
         }
-        Button(onClick = { scope.launch { app.settings.clearSensitiveData(); ListeningForegroundService.stop(activity) } }, modifier = Modifier.fillMaxWidth()) { Text("מחיקת אנשי קשר ואיפוס") }
+        Button(
+            onClick = { CloudGuardianControlReceiver.requestDisableAndClear(activity) },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("מחיקת אנשי קשר ואיפוס") }
         Button(onClick = { scope.launch { app.diagnostics.clear() } }, modifier = Modifier.fillMaxWidth()) { Text("מחיקת דיאגנוסטיקה") }
         Button(onClick = { scope.launch { diagnosticsText = activity.diagnosticsReport() } }, modifier = Modifier.fillMaxWidth()) { Text("הצגת ושיתוף לוגים") }
         Text("בהסרה מרשימת האפליקציות המסך אינו אמור להיפתח מחדש. ההגנה צריכה להמשיך דרך התראת השירות; Force Stop מחייב פתיחה ידנית.", textAlign = TextAlign.Center)

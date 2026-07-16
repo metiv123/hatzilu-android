@@ -1,0 +1,22 @@
+{
+  "name": "hatzilu-cloud-guardian",
+  "version": "3.0.7",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "wrangler dev",
+    "deploy:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
+    "verify:privacy": "node scripts/verify-privacy.mjs",
+    "test": "npm run build && npm run verify:privacy && node --test lib/**/*.test.js && npm run deploy:dry-run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260713.1",
+    "@types/node": "24.10.0",
+    "typescript": "7.0.2",
+    "wrangler": "4.110.0"
+  }
+}

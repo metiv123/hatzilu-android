@@ -10,7 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import com.matzuka.app.R
-import com.matzuka.app.app.MainActivity
 import com.matzuka.app.app.SosApplication
 import com.matzuka.app.health.ProtectionStatus
 import com.matzuka.app.health.stableCode
@@ -32,7 +31,7 @@ object ProtectionRecoveryScheduler {
     const val BOOT_PROBE_DELAY_MS = 90_000L
     const val BOOT_PROBE_REASON = "boot_probe"
     private const val REQUEST_CODE = 3905
-    private const val ACTION_RECOVER = "com.matzuka.app.RECOVER_PROTECTION"
+    private const val ACTION_RECOVER = "com.matzuka.app.CHECK_PROTECTION_HEALTH"
     private const val EXTRA_REASON = "reason"
     private const val EXTRA_DUE_ELAPSED = "due_elapsed"
 
@@ -66,7 +65,10 @@ object ProtectionRecoveryScheduler {
     }
 
     fun reason(intent: Intent): String = intent.getStringExtra(EXTRA_REASON).orEmpty()
-    fun mayRequestMicrophoneListener(reason: String): Boolean = reason != BOOT_PROBE_REASON
+
+    /** A watchdog receiver must never create a microphone foreground service. */
+    fun mayStartMicrophoneListener(@Suppress("UNUSED_PARAMETER") reason: String): Boolean = false
+
     fun firedLatenessMs(intent: Intent): Long {
         val due = intent.getLongExtra(EXTRA_DUE_ELAPSED, 0L)
         return if (due <= 0L) -1L else (SystemClock.elapsedRealtime() - due).coerceAtLeast(0L)
@@ -75,12 +77,6 @@ object ProtectionRecoveryScheduler {
 
 class ProtectionRecoveryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val incomingReason = ProtectionRecoveryScheduler.reason(intent)
-        if (ProtectionRecoveryScheduler.mayRequestMicrophoneListener(incomingReason)) {
-            // Rearm before asynchronous work so a process kill or transient
-            // DataStore failure cannot permanently break the watchdog chain.
-            runCatching { ProtectionRecoveryScheduler.schedule(context, "receiver_guard") }
-        }
         val pending = goAsync()
         val app = context.applicationContext as SosApplication
         app.applicationScope.launch {
@@ -92,50 +88,58 @@ class ProtectionRecoveryReceiver : BroadcastReceiver() {
                     assistantActive = app.assistantStatus.isActive(),
                     microphoneGranted = ProtectionReadiness.microphoneGranted(app),
                 )
-                val reason = incomingReason
+                val reason = ProtectionRecoveryScheduler.reason(intent)
                 val latenessMs = ProtectionRecoveryScheduler.firedLatenessMs(intent)
+                val health = app.health.snapshot()
                 app.diagnostics.event(
                     "recovery",
                     "watchdog_fired",
-                    "reason=$reason latenessMs=$latenessMs eligible=${prerequisites.eligible} setup=${prerequisites.setupCompleted} " +
-                        "protection=${prerequisites.protectionEnabled} assistant=${prerequisites.assistantActive} " +
-                        "microphone=${prerequisites.microphoneGranted}",
+                    "reason=$reason latenessMs=$latenessMs eligible=${prerequisites.eligible} " +
+                        "setup=${prerequisites.setupCompleted} protection=${prerequisites.protectionEnabled} " +
+                        "assistantSelected=${prerequisites.assistantActive} microphone=${prerequisites.microphoneGranted} " +
+                        "health=${health.status} service=${health.serviceActive} state=${health.listeningState.stableCode()}",
                 )
-                if (!ProtectionRecoveryScheduler.mayRequestMicrophoneListener(reason)) {
-                    val bootHealth = app.health.snapshot()
-                    if (bootHealth.status == ProtectionStatus.ACTIVE) {
-                        app.diagnostics.event("recovery", "boot_rebind_verified")
+
+                when {
+                    !settings.setupCompleted || !settings.protectionEnabled -> {
+                        ProtectionRecoveryScheduler.cancel(app)
+                        ProtectionHealthNotification.cancel(app)
+                    }
+                    !prerequisites.eligible -> {
+                        ProtectionHealthNotification.show(app)
+                        ProtectionRecoveryScheduler.schedule(app, "periodic")
+                        app.diagnostics.event("recovery", "configuration_blocked", "reason=$reason")
+                    }
+                    health.status == ProtectionStatus.ACTIVE && health.serviceActive -> {
+                        // The microphone FGS already exists inside VoiceInteractionService.
+                        // Restarting only its in-process controller is safe and idempotent.
+                        app.listeningController.recoverIfStale()
                         ProtectionHealthNotification.cancel(app)
                         ProtectionRecoveryScheduler.schedule(app, "periodic")
-                    } else if (prerequisites.eligible) {
+                        app.diagnostics.event("recovery", "runtime_verified", "reason=$reason")
+                    }
+                    else -> {
+                        // Android 14+ may reject a microphone FGS created from this receiver.
+                        // A visible one-tap notification gives the user-interaction exemption.
                         ProtectionHealthNotification.show(app)
+                        ProtectionRecoveryScheduler.schedule(app, "periodic")
                         app.diagnostics.event(
                             "recovery",
-                            "boot_rebind_missing",
-                            "selectedAssistant=true listenerWasNotRestoredAutomatically=true state=${bootHealth.listeningState.stableCode()}",
+                            "user_recovery_required",
+                            "reason=$reason state=${health.listeningState.stableCode()} service=${health.serviceActive}",
                         )
                     }
-                } else if (prerequisites.eligible) {
-                    val requested = ListeningForegroundService.start(app, source = "watchdog:$reason")
-                    app.diagnostics.event("recovery", "listener_request", "reason=$reason requested=$requested")
-                }
-                if (ProtectionRecoveryScheduler.mayRequestMicrophoneListener(reason) &&
-                    settings.setupCompleted && settings.protectionEnabled) {
-                    ProtectionRecoveryScheduler.schedule(app, "periodic")
-                } else if (!settings.setupCompleted || !settings.protectionEnabled) {
-                    ProtectionRecoveryScheduler.cancel(app)
                 }
             } catch (failure: Throwable) {
                 runCatching {
                     app.diagnostics.event(
                         "recovery",
                         "watchdog_failed",
-                        "error=${failure.javaClass.simpleName}",
+                        "error=${failure.javaClass.simpleName} message=${failure.message.orEmpty().replace('\n', ' ').take(240)}",
                     )
                 }
-                if (ProtectionRecoveryScheduler.mayRequestMicrophoneListener(ProtectionRecoveryScheduler.reason(intent))) {
-                    runCatching { ProtectionRecoveryScheduler.schedule(app, "error_retry") }
-                }
+                runCatching { ProtectionHealthNotification.show(app) }
+                runCatching { ProtectionRecoveryScheduler.schedule(app, "error_retry") }
             } finally {
                 pending.finish()
             }
@@ -144,33 +148,37 @@ class ProtectionRecoveryReceiver : BroadcastReceiver() {
 }
 
 object ProtectionHealthNotification {
-    private const val CHANNEL_ID = "sos_health_silent_v3"
+    private const val CHANNEL_ID = "sos_health_recovery_v4"
     private const val NOTIFICATION_ID = 3906
 
     fun show(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "מצב הגנת הצילו", NotificationManager.IMPORTANCE_LOW).apply {
+            NotificationChannel(CHANNEL_ID, "התאוששות הגנת הצילו", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
         )
-        val open = PendingIntent.getActivity(
+        val recover = PendingIntent.getActivity(
             context,
             NOTIFICATION_ID,
-            Intent(context, MainActivity::class.java),
+            Intent(context, ProtectionRecoveryActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         manager.notify(
             NOTIFICATION_ID,
             Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_shield)
-                .setContentTitle("הגנת הצילו אינה פעילה")
-                .setContentText("יש לפתוח את האפליקציה כדי להחזיר את ההגנה")
-                .setContentIntent(open)
+                .setContentTitle("הגנת הצילו הופסקה")
+                .setContentText("לחיצה אחת תחזיר את ההאזנה")
+                .setContentIntent(recover)
+                .addAction(Notification.Action.Builder(null, "הפעלת ההגנה", recover).build())
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_ERROR)
                 .build(),
         )
